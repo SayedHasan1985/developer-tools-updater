@@ -1,0 +1,4 @@
+*.bat text eol=crlf
+*.ico binary
+*.exe binary
+release/manifest.txt -text

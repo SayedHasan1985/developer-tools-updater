@@ -1,0 +1,43 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_APP ICON "../icons/updater.ico"
+
+1 RT_MANIFEST "app.manifest"
+
+IDD_STATUS DIALOGEX 0, 0, 262, 120
+STYLE DS_SETFONT | DS_FIXEDSYS | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Developer Tools Updater"
+FONT 9, "Segoe UI", 400, 0, 1
+BEGIN
+  LTEXT "Tools for every account on this PC:", IDC_HEADING, 10, 10, 242, 10
+  LTEXT "", IDC_STATUS, 10, 28, 242, 66, SS_NOPREFIX
+  PUSHBUTTON "&Remove updater", IDC_REMOVE, 10, 99, 72, 14
+  DEFPUSHBUTTON "", IDC_ACTION, 138, 99, 60, 14
+  PUSHBUTTON "Close", IDCANCEL, 202, 99, 50, 14
+END
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Developer Tools Updater"
+      VALUE "FileVersion", "1.0.0"
+      VALUE "InternalName", "DevToolsUpdater"
+      VALUE "OriginalFilename", "DevToolsUpdater.exe"
+      VALUE "ProductName", "Developer Tools Updater"
+      VALUE "ProductVersion", "1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
