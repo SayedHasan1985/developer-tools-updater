@@ -2,6 +2,7 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <stdio.h>
+#include <sddl.h>
 #define STATE L"Software\\DevToolsUpdater"
 #define RUN   L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define ICONS L"Control Panel\\NotifyIconSettings"
@@ -35,6 +36,12 @@ int wmain(int c, WCHAR **v)
         Print(HKEY_LOCAL_MACHINE, STATE, L"LastResult");
     }
     else if (!lstrcmpW(a, L"undone")) { DWORD x = 0, n = 4; RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\FakeTool", L"Undone", RRF_RT_REG_DWORD, NULL, &x, &n); printf("%lu\n", x); }
+    else if (!lstrcmpW(a, L"sid")) {
+        BYTE b[256]; DWORD n; HANDLE t; WCHAR *x;
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t); GetTokenInformation(t, TokenUser, b, sizeof b, &n);
+        ConvertSidToStringSidW(((TOKEN_USER *)b)->User.Sid, &x); wprintf(L"%ls\n", x);
+    }
+    else if (!lstrcmpW(a, L"reg")) Print(HKEY_LOCAL_MACHINE, v[2], v[3]);
     else if (!lstrcmpW(a, L"run")) Print(HKEY_CURRENT_USER, RUN, v[2]);
     else if (!lstrcmpW(a, L"run-delete")) RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, v[2]);
     else if (!lstrcmpW(a, L"pid")) { if (pid) printf("%lu\n", pid); }

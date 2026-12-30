@@ -5,17 +5,22 @@ IDI_APP ICON "../icons/updater.ico"
 
 1 RT_MANIFEST "app.manifest"
 
-IDD_STATUS DIALOGEX 0, 0, 262, 120
+IDD_STATUS DIALOGEX 0, 0, 262, 186
 STYLE DS_SETFONT | DS_FIXEDSYS | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Developer Tools Updater"
 FONT 9, "Segoe UI", 400, 0, 1
 BEGIN
-  LTEXT "Tools for every account on this PC:", IDC_HEADING, 10, 10, 242, 10
-  LTEXT "", IDC_STATUS, 10, 28, 242, 66, SS_NOPREFIX
-  PUSHBUTTON "&Remove updater", IDC_REMOVE, 10, 99, 72, 14
-  DEFPUSHBUTTON "", IDC_ACTION, 138, 99, 60, 14
-  PUSHBUTTON "Close", IDCANCEL, 202, 99, 50, 14
+  LTEXT "Use the tools in these two accounts:", -1, 10, 10, 242, 10
+  COMBOBOX IDC_FIRST, 10, 22, 118, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+  COMBOBOX IDC_SECOND, 134, 22, 118, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+  LTEXT "Tools:", IDC_HEADING, 10, 45, 242, 10
+  AUTOCHECKBOX "&One-click switching (skip the Windows sign-in screen)", IDC_ONECLICK, 10, 64, 242, 11
+  LTEXT "While this is on, anyone using either account while it's unlocked can open the other one without its password or PIN.", -1, 21, 77, 231, 20
+  LTEXT "", IDC_STATUS, 10, 104, 242, 56, SS_NOPREFIX
+  PUSHBUTTON "&Remove updater", IDC_REMOVE, 10, 165, 72, 14
+  DEFPUSHBUTTON "", IDC_ACTION, 138, 165, 60, 14
+  PUSHBUTTON "Close", IDCANCEL, 202, 165, 50, 14
 END
 
 1 VERSIONINFO

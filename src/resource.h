@@ -5,3 +5,6 @@
 #define IDC_REMOVE    1003
 #define IDC_HEADING   1004
 #define IDC_TOOL      1100    /* + tool number */
+#define IDC_FIRST     1005
+#define IDC_SECOND    1006
+#define IDC_ONECLICK  1007

@@ -1,18 +1,20 @@
 # Developer Tools Updater
 
-A small Windows 11 x64 program that installs a set of tray tools for every account on a PC, starts them with Windows, puts their icons next to the clock, and keeps them up to date from this repository.
+A small Windows 11 x64 program that installs a set of tray tools for two Windows accounts on one PC, starts them with Windows, puts their icons next to the clock, and keeps them up to date from this repository.
 
-Tools: Account Switcher, Power Profile Tray, Notification Pipe.
+Tools: Account Switcher, Power Profile Tray, Notification Pipe, Windows Messages Pipe.
 
 ## Set up
 
 1. Run `DevToolsUpdater.exe`.
-2. Tick the tools you want and choose **Install**.
+2. Choose the two accounts and tick the tools you want, then choose **Install**.
 3. Windows asks for administrator approval. You do this once; updates install by themselves.
 
-The tools go into `C:\Program Files`, one folder each, so every account can run them. Accounts that are signed in get them right away, others at their next sign-in. Older copies of a tool that are running are closed and replaced; their files are left where they are.
+The tools go into `C:\Program Files`, one folder each, so both accounts can run them. An account that is signed in gets them right away, otherwise at its next sign-in. Account Switcher is set up for the same two accounts. Older copies of a tool that are running are closed and replaced; their files are left where they are.
 
-Open `DevToolsUpdater.exe` again to see versions and the last check, to check now, or to change the ticks. The choice applies to all accounts. Unticking a tool removes it without a new approval; for Account Switcher that also turns off one-click switching.
+Open `DevToolsUpdater.exe` again to see versions and the last check, to check now, or to change the accounts or the ticks. Unticking a tool removes it without a new approval; for Account Switcher that also turns off one-click switching.
+
+**Changing the accounts**, here or in Account Switcher's settings, moves the tools: they start in the account that joined, and stop and no longer start in the one that left. Files and tool settings in that account stay. If it is signed out, a tool may still start once for a few seconds at its next sign-in. This needs administrator approval, because the pair decides which account can be opened without a password. Both programs use the same stored pair, in `HKEY_LOCAL_MACHINE\Software\AccountSwitcher`.
 
 **Remove updater** leaves the ticked tools in place. To remove them too, untick them first.
 
@@ -23,7 +25,7 @@ The .exe isn't code-signed, so SmartScreen may warn the first time.
 - A Windows service checks every hour. Between checks it only waits.
 - When a tool changes, its running copy is restarted once someone is using that account, and not while one of its windows or menus is open.
 - A tool you closed stays closed until the next sign-in. A tool whose start with Windows you turned off stays off.
-- Icons are placed once per account, in this order: Account Switcher, Power Profile Tray, Notification Pipe, then OneDrive if it is showing. Changes you make by hand afterwards stay.
+- Icons are placed once per account, in this order: Account Switcher, Power Profile Tray, Notification Pipe, Windows Messages Pipe, then OneDrive if it is showing. Changes you make by hand afterwards stay.
 
 **Icon placement is not an official Windows feature.** Microsoft [leaves it to the user](https://learn.microsoft.com/windows/win32/shell/notification-area). The updater edits the values Explorer itself stores in `HKEY_CURRENT_USER\Control Panel\NotifyIconSettings`. A Windows update could change that, and then you would drag the icons yourself. A new order may appear only after the next sign-in.
 

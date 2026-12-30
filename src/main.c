@@ -1,9 +1,9 @@
-/* Developer Tools Updater - installs the tray tools for every account and keeps them current.
+/* Developer Tools Updater - installs the tray tools for two accounts and keeps them current.
  * Plain Win32, no frameworks. See README.md.
  *
  * One .exe, four roles:
  *   (no argument)           status window, running as the signed-in user
- *   /install, /uninstall    short elevated helper started by the status window
+ *   /install, /accounts, /uninstall   short elevated helper started by the status window
  *   /service                Windows service (SYSTEM): checks for releases and installs them
  *   /signin, /session       short per-account helper: autostart, restart after updates, icon placement
  *
@@ -26,6 +26,8 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <wtsapi32.h>
+#include <lmcons.h>
+#include <lmaccess.h>
 #include <strsafe.h>
 #include "resource.h"
 #ifdef TEST_BUILD                       /* tests only: throwaway key, local plain-HTTP server */
@@ -45,6 +47,10 @@
 #define STATE_KEY     L"Software\\DevToolsUpdater"
 #define RUN_KEY       L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define APPROVED_KEY  L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
+#define PAIR_KEY      L"Software\\AccountSwitcher"  /* shared with Account Switcher */
+#define PROFILES_KEY  L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
+#define SID_CCH       192
+#define MAX_ACCOUNTS  64
 #define ICONS_KEY     L"Control Panel\\NotifyIconSettings"
 #define URL_PATH      L"/repos/SayedHasan1985/developer-tools-updater/contents/release/%s?ref=main"
 #define MANIFEST      L"manifest.txt"
@@ -207,6 +213,146 @@ static DWORD Choose(int t, BOOL on)
     WCHAR name[64];
     ChoiceName(t, name);
     return SetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, name, on);
+}
+
+/* ---- The two accounts ------------------------------------------------------
+ * One place for the pair, shared with Account Switcher, so the two programs can't disagree:
+ * HKLM\Software\AccountSwitcher, First and Second (SIDs) and OneClick (missing means 1). It decides
+ * which account can be opened without a password, so only elevated code writes it. */
+
+typedef struct { WCHAR sid[2][SID_CCH]; } Pair;
+
+static BOOL MySid(WCHAR out[SID_CCH])
+{
+    BYTE buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD cb;
+    WCHAR *s;
+    HANDLE t;
+    BOOL ok;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return FALSE;
+    ok = GetTokenInformation(t, TokenUser, buf, sizeof buf, &cb) &&
+         ConvertSidToStringSidW(((TOKEN_USER *)buf)->User.Sid, &s);
+    CloseHandle(t);
+    if (!ok) return FALSE;
+    ok = SUCCEEDED(StringCchCopyW(out, SID_CCH, s));
+    LocalFree(s);
+    return ok;
+}
+
+static BOOL PersonSid(const WCHAR *sid)
+{
+    PSID p;
+    if ((wcsncmp(sid, L"S-1-5-21-", 9) && wcsncmp(sid, L"S-1-12-1-", 9)) || !ConvertStringSidToSidW(sid, &p)) return FALSE;
+    LocalFree(p);
+    return TRUE;
+}
+
+static BOOL ValidPair(const Pair *c)
+{
+    return PersonSid(c->sid[0]) && PersonSid(c->sid[1]) && lstrcmpiW(c->sid[0], c->sid[1]);
+}
+
+static BOOL ReadPair(HKEY root, Pair *c)
+{
+    ZeroMemory(c, sizeof *c);           /* so two pairs can be compared as memory */
+    return GetString(root, PAIR_KEY, L"First", c->sid[0], SID_CCH) &&
+           GetString(root, PAIR_KEY, L"Second", c->sid[1], SID_CCH) && ValidPair(c);
+}
+
+static BOOL SamePair(const Pair *a, const Pair *b)
+{
+    return !lstrcmpiW(a->sid[0], b->sid[0]) && !lstrcmpiW(a->sid[1], b->sid[1]);
+}
+
+static BOOL InPair(const Pair *c, const WCHAR *sid)
+{
+    return !lstrcmpiW(c->sid[0], sid) || !lstrcmpiW(c->sid[1], sid);
+}
+
+static BOOL OneClick(void)
+{
+    DWORD v = 1, cb = sizeof v;
+    RegGetValueW(HKEY_LOCAL_MACHINE, PAIR_KEY, L"OneClick", RRF_RT_REG_DWORD, NULL, &v, &cb);
+    return v != 0;
+}
+
+static DWORD WritePair(const Pair *c, BOOL oneClick)
+{
+    DWORD err = SetNumber(HKEY_LOCAL_MACHINE, PAIR_KEY, L"OneClick", oneClick);
+    if (!err) err = SetString(HKEY_LOCAL_MACHINE, PAIR_KEY, L"First", c->sid[0]);
+    return err ? err : SetString(HKEY_LOCAL_MACHINE, PAIR_KEY, L"Second", c->sid[1]);
+}
+
+/* Written by the elevated helper; the service then has Account Switcher take it over. */
+static DWORD SetPair(const Pair *c, BOOL oneClick)
+{
+    DWORD err;
+    if (!ValidPair(c)) return ERROR_INVALID_PARAMETER;
+    err = WritePair(c, oneClick);
+    return err ? err : SetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, L"ApplyPair", 1);
+}
+
+/* "Full Name (user)" for local accounts, else the user name, else the profile folder's name.
+ * Returns FALSE if this isn't an account a person can use. */
+static BOOL AccountName(const WCHAR *sid, WCHAR *out, size_t cch)
+{
+    WCHAR user[256], domain[256], key[320], path[PATH_CCH];
+    DWORD cu = ARRAYSIZE(user), cd = ARRAYSIZE(domain), cb = sizeof path;
+    SID_NAME_USE use;
+    PSID p;
+    BOOL known;
+
+    out[0] = 0;
+    if (!ConvertStringSidToSidW(sid, &p)) return FALSE;
+    known = LookupAccountSidW(NULL, p, user, &cu, domain, &cd, &use);
+    LocalFree(p);
+
+    if (known) {
+        WCHAR pc[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD cp = ARRAYSIZE(pc);
+        BOOL usable = TRUE;
+        StringCchCopyW(out, cch, user);
+        if (GetComputerNameW(pc, &cp) && !lstrcmpiW(pc, domain)) {      /* a local account */
+            NET_API_STATUS (WINAPI *get)(LPCWSTR, LPCWSTR, DWORD, LPBYTE *) =
+                (void *)SysProc(L"netapi32.dll", "NetUserGetInfo");
+            NET_API_STATUS (WINAPI *release)(LPVOID) = (void *)SysProc(L"netapi32.dll", "NetApiBufferFree");
+            USER_INFO_20 *info = NULL;
+            if (get && release && !get(NULL, user, 20, (LPBYTE *)&info) && info) {
+                if (info->usri20_flags & UF_ACCOUNTDISABLE) usable = FALSE;
+                if (info->usri20_full_name && info->usri20_full_name[0] &&
+                    lstrcmpiW(info->usri20_full_name, user))
+                    StringCchPrintfW(out, cch, L"%s (%s)", info->usri20_full_name, user);
+                release(info);
+            }
+        }
+        return usable;
+    }
+    /* Work or school accounts can't always be looked up offline. Deleted ones fail for good. */
+    if (GetLastError() == ERROR_NONE_MAPPED && !wcsncmp(sid, L"S-1-5-21-", 9)) return FALSE;
+    StringCchPrintfW(key, ARRAYSIZE(key), PROFILES_KEY L"\\%s", sid);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"ProfileImagePath", RRF_RT_REG_SZ, NULL, path, &cb)) return FALSE;
+    {
+        WCHAR *slash = wcsrchr(path, L'\\');
+        StringCchCopyW(out, cch, slash ? slash + 1 : path);
+    }
+    return out[0] != 0;
+}
+
+/* Accounts that have signed in on this PC at least once. */
+static int ListAccounts(WCHAR sids[][SID_CCH], WCHAR names[][256])
+{
+    HKEY key;
+    int n = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PROFILES_KEY, 0, KEY_READ, &key)) return 0;
+    for (DWORD i = 0; n < MAX_ACCOUNTS; i++) {
+        DWORD cch = SID_CCH;
+        LSTATUS e = RegEnumKeyExW(key, i, sids[n], &cch, NULL, NULL, NULL, NULL);
+        if (e == ERROR_NO_MORE_ITEMS) break;
+        if (e || (wcsncmp(sids[n], L"S-1-5-21-", 9) && wcsncmp(sids[n], L"S-1-12-1-", 9))) continue;
+        if (AccountName(sids[n], names[n], 256)) n++;
+    }
+    RegCloseKey(key);
+    return n;
 }
 
 static void Describe(DWORD err, WCHAR *out, size_t cch)
@@ -477,7 +623,7 @@ static DWORD Swap(const WCHAR *staged, const WCHAR *exe)
 
 static DWORD RunAndWait(const WCHAR *exe, const WCHAR *arg, DWORD ms, DWORD *code)
 {
-    WCHAR cmd[PATH_CCH + 16];
+    WCHAR cmd[PATH_CCH + 2 * SID_CCH + 48];
     STARTUPINFOW si = { .cb = sizeof si };
     PROCESS_INFORMATION pi;
     DWORD err = 0;
@@ -499,7 +645,11 @@ static DWORD RemoveTool(int t, BOOL *removed)
     if (!ToolPath(t, dir, exe)) return ERROR_BAD_PATHNAME;
     if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return 0;
     if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) {
+        Pair keep;
+        BOOL had = t == T_SWITCHER && ReadPair(HKEY_LOCAL_MACHINE, &keep);
         if (kTool[t].undo && ((err = RunAndWait(exe, kTool[t].undo, 60000, &code)) != 0 || (err = code) != 0)) return err;
+        if (had) SetPair(&keep, FALSE);         /* its uninstall forgets the pair; the other tools need it */
+        if (t == T_SWITCHER) SetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, L"SwitcherReady", 0);
         StringCchPrintfW(old, ARRAYSIZE(old), L"%s.%llu.old", exe, GetTickCount64());
         if (!DeleteFileW(exe) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND &&
             !MoveFileExW(exe, old, 0)) return GetLastError();
@@ -508,6 +658,27 @@ static DWORD RemoveTool(int t, BOOL *removed)
     Sweep(dir);
     RemoveDirectoryW(dir);              /* fails while something is left in it */
     return 0;
+}
+
+/* Lets Account Switcher set itself up for the chosen pair, with or without its one-click service. */
+static DWORD ApplyPair(void)
+{
+    WCHAR dir[PATH_CCH], exe[PATH_CCH], args[2 * SID_CCH + 32], run[PATH_CCH];
+    DWORD err, code = 0;
+    BOOL autostart;
+    Pair c;
+    if (!GetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, L"ApplyPair") || !Chosen(T_SWITCHER) ||
+        !ToolPath(T_SWITCHER, dir, exe) || GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES ||
+        !ReadPair(HKEY_LOCAL_MACHINE, &c)) return 0;
+    /* On the first time, later as the person left it in its settings. */
+    autostart = !GetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, L"SwitcherReady") ||
+                GetString(HKEY_LOCAL_MACHINE, RUN_KEY, kTool[T_SWITCHER].cls, run, ARRAYSIZE(run));
+    StringCchPrintfW(args, ARRAYSIZE(args), L"/install %s %s %d %d", c.sid[0], c.sid[1], autostart, OneClick());
+    err = RunAndWait(exe, args, 60000, &code);
+    if (!err) err = code;
+    if (!err) SetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, L"SwitcherReady", 1);
+    if (!err) SetNumber(HKEY_LOCAL_MACHINE, STATE_KEY, L"ApplyPair", 0);
+    return err;
 }
 
 typedef struct { BOOL changed, removed, restart; } Outcome;
@@ -553,9 +724,10 @@ static DWORD RunCheck(Outcome *o)
             o->changed = TRUE;
             if (t == T_SELF) o->restart = TRUE;
         }
+        if ((err[best] = ApplyPair()) != 0) { fail = err[best]; failed = T_SWITCHER; }
         if (failed >= 0) {
             Describe(fail, why, ARRAYSIZE(why));
-            StringCchPrintfW(text, ARRAYSIZE(text), L"%s couldn't be updated or removed. %s", kTool[failed].name, why);
+            StringCchPrintfW(text, ARRAYSIZE(text), L"%s couldn't be updated, set up or removed. %s", kTool[failed].name, why);
         } else {
             StringCchCopyW(text, ARRAYSIZE(text), o->changed ? L"An update was installed." :
                            o->removed ? L"The tools you unticked were removed." : L"Everything is up to date.");
@@ -566,6 +738,7 @@ static DWORD RunCheck(Outcome *o)
             }
         }
     } else {
+        ApplyPair();
         fail = err[SRC_GITHUB];
         Describe(fail, why, ARRAYSIZE(why));
         StringCchPrintfW(text, ARRAYSIZE(text), L"Couldn't check for updates. %s", why);
@@ -647,33 +820,61 @@ static DWORD WINAPI ServiceControl(DWORD control, DWORD type, LPVOID data, LPVOI
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
+/* Signals ev at the next change of the pair, also if Account Switcher made it. */
+static HKEY WatchPair(HKEY key, HANDLE ev)
+{
+    for (int i = 0; i < 2; i++) {
+        if (!key && RegCreateKeyExW(HKEY_LOCAL_MACHINE, PAIR_KEY, 0, NULL, 0, KEY_NOTIFY, NULL, &key, NULL)) return NULL;
+        if (!RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, ev, TRUE)) return key;
+        RegCloseKey(key);               /* the key was deleted: watch a new one */
+        key = NULL;
+    }
+    return NULL;
+}
+
 static void WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
 {
-    HANDLE wake[2];
+    HANDLE wake[3];
+    HKEY watch = NULL;
+    Pair was, now;
     Outcome o;
     BOOL first = TRUE;
+    ULONGLONG next = 0;
     int failures = 0;
     (void)argc; (void)argv;
 
-    g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_kick = CreateEventW(NULL, FALSE, FALSE, NULL);
+    wake[0] = g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    wake[1] = g_kick = CreateEventW(NULL, FALSE, FALSE, NULL);
+    wake[2] = CreateEventW(NULL, FALSE, FALSE, NULL);
     g_svc = RegisterServiceCtrlHandlerExW(APP_ID, ServiceControl, NULL);
     if (!g_svc) return;
-    if (!g_stop || !g_kick || !LoadSystem()) { Report(SERVICE_STOPPED, ERROR_GEN_FAILURE); return; }
+    if (!wake[0] || !wake[1] || !wake[2] || !LoadSystem()) { Report(SERVICE_STOPPED, ERROR_GEN_FAILURE); return; }
     Report(SERVICE_RUNNING, 0);
-    wake[0] = g_stop;
-    wake[1] = g_kick;
+    watch = WatchPair(NULL, wake[2]);
+    ReadPair(HKEY_LOCAL_MACHINE, &was);
     for (;;) {
-        failures = RunCheck(&o) ? failures + 1 : 0;
-        if (o.restart) {                /* a failure code makes Windows start the new version */
-            Report(SERVICE_STOPPED, ERROR_RESTART_APPLICATION);
-            return;
+        ULONGLONG t = GetTickCount64();
+        DWORD woke;
+        if (t >= next) {
+            failures = RunCheck(&o) ? failures + 1 : 0;
+            if (o.restart) {            /* a failure code makes Windows start the new version */
+                Report(SERVICE_STOPPED, ERROR_RESTART_APPLICATION);
+                return;
+            }
+            if (o.changed || o.removed || first) StartHelpers();
+            first = FALSE;
+            t = GetTickCount64();
+            next = t + (failures && failures <= 3 ? RETRY_AFTER : CHECK_EVERY);
         }
-        if (o.changed || o.removed || first) StartHelpers();
-        first = FALSE;
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
-        if (WaitForMultipleObjects(2, wake, FALSE, failures && failures <= 3 ? RETRY_AFTER : CHECK_EVERY) == WAIT_OBJECT_0) break;
-        if (WaitForSingleObject(g_stop, 3000) == WAIT_OBJECT_0) break;      /* limits repeated requests */
+        woke = WaitForMultipleObjects(3, wake, FALSE, (DWORD)(next - t));
+        if (woke == WAIT_OBJECT_0) break;
+        if (woke == WAIT_OBJECT_0 + 1) next = 0;
+        if (woke == WAIT_OBJECT_0 + 2) {
+            watch = WatchPair(watch, wake[2]);
+            Sleep(1000);                /* the two values are written one after the other */
+            if (ReadPair(HKEY_LOCAL_MACHINE, &now) && !SamePair(&was, &now)) { was = now; StartHelpers(); }
+        } else if (WaitForSingleObject(g_stop, 3000) == WAIT_OBJECT_0) break;   /* limits repeated requests */
     }
     Report(SERVICE_STOPPED, 0);
 }
@@ -732,7 +933,7 @@ static DWORD SetUpService(SC_HANDLE scm, const WCHAR *exe)
     return err;
 }
 
-static DWORD Install(DWORD tools)       /* bit t = use tool t */
+static DWORD Install(DWORD tools, const Pair *pair, BOOL oneClick)      /* bit t = use tool t */
 {
     WCHAR dir[PATH_CCH], exe[PATH_CCH], self[PATH_CCH], staged[PATH_CCH], folder[PATH_CCH], probe[PATH_CCH], cmd[PATH_CCH + 16];
     DWORD n = GetModuleFileNameW(NULL, self, ARRAYSIZE(self)), err = 0;
@@ -764,8 +965,21 @@ static DWORD Install(DWORD tools)       /* bit t = use tool t */
         err = SetString(HKEY_LOCAL_MACHINE, RUN_KEY, APP_ID, cmd);
     }
     for (int t = 0; t < T_TRAY && !err; t++) err = Choose(t, tools >> t & 1);
+    if (!err && pair) err = SetPair(pair, oneClick);
     if (!err) err = SetUpService(scm, exe);
     CloseServiceHandle(scm);
+    return err;
+}
+
+static DWORD RequestCheck(void)
+{
+    SERVICE_STATUS s;
+    DWORD err = 0;
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    SC_HANDLE svc = scm ? OpenServiceW(scm, APP_ID, SERVICE_USER_DEFINED_CONTROL) : NULL;
+    if (!svc || !ControlService(svc, CONTROL_CHECK, &s)) err = GetLastError();
+    if (svc) CloseServiceHandle(svc);
+    if (scm) CloseServiceHandle(scm);
     return err;
 }
 
@@ -864,8 +1078,8 @@ static void StartTool(const WCHAR *exe, const WCHAR *args)
 static void SetAutostart(int t, const WCHAR *exe)
 {
     WCHAR cmd[PATH_CCH + 32];
-    if (t == T_SWITCHER && GetString(HKEY_LOCAL_MACHINE, RUN_KEY, kTool[t].cls, cmd, ARRAYSIZE(cmd))) {
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, kTool[t].cls);   /* one-click mode starts it for everyone */
+    if (t == T_SWITCHER) {              /* has its own PC-wide entry, which its settings turn on and off */
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, kTool[t].cls);
         return;
     }
     StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"\"%s\"%s", exe, kTool[t].args);
@@ -950,7 +1164,7 @@ missing:
     return FALSE;
 }
 
-/* The tool was unticked: close it, and forget its autostart so ticking it again sets it up afresh. */
+/* The tool was unticked, or this account left the pair: close it, and forget its autostart so ticking it again sets it up afresh. */
 static void DropTool(int t, const WCHAR *dir)
 {
     WCHAR text[PATH_CCH + 32];
@@ -971,32 +1185,47 @@ static void DropTool(int t, const WCHAR *dir)
     }
 }
 
+/* TRUE if the updater installed the tool and set it up in this account. Any other copy, such as one
+ * run from a build folder, isn't ours to close, restart or place. */
+static BOOL Ours(int t, WCHAR *exe)
+{
+    WCHAR dir[PATH_CCH];
+    return ToolPath(t, dir, exe) && GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES &&
+           GetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls);
+}
+
 static int SessionHelper(BOOL signin)
 {
-    WCHAR dir[PATH_CCH], exe[PATH_CCH], cfg[256];
-    BOOL want[T_TRAY] = { 0 }, pending;
+    WCHAR dir[PATH_CCH], exe[PATH_CCH], me[SID_CCH];
+    BOOL want[T_TRAY] = { 0 }, pending, paired, out;
+    Pair pair;
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\" APP_ID L".Session"), p;
     HWND wnd;
 
-    if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) return 0;     /* the one that waits does the work */
+    /* One at a time. An earlier one may be waiting for a good moment; it steps aside for this one. */
+    HANDLE again = CreateEventW(NULL, FALSE, FALSE, L"Local\\" APP_ID L".Again");
+    if (!mutex || !again) return 0;
+    SetEvent(again);
+    if (WaitForSingleObject(mutex, 90000) == WAIT_TIMEOUT) return 0;
+    ResetEvent(again);
     if (signin) Sleep(10000);           /* let Windows finish starting this account's programs */
 
+    /* Until two accounts are chosen, nothing is set up or taken away anywhere. */
+    paired = ReadPair(HKEY_LOCAL_MACHINE, &pair) && MySid(me);
+    out = paired && !InPair(&pair, me);
     for (int t = 0; t < T_TRAY; t++) {
         /* Without the updater there are no choices to follow: leave the tools alone. */
-        if (!RegGetValueW(HKEY_LOCAL_MACHINE, STATE_KEY, L"LastCheck", RRF_RT_REG_QWORD, NULL, NULL, NULL) && !Chosen(t)) {
+        if (!RegGetValueW(HKEY_LOCAL_MACHINE, STATE_KEY, L"LastCheck", RRF_RT_REG_QWORD, NULL, NULL, NULL) && (out || !Chosen(t))) {
             if (ToolPath(t, dir, exe)) DropTool(t, dir);
             continue;
         }
-        if (!ToolPath(t, dir, exe) || GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!paired || !ToolPath(t, dir, exe) || GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) continue;
         if (GetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls)) continue;
         SetAutostart(t, exe);
         p = Running(t, &wnd);
         if (p && Outdated(p, exe) && CloseTool(wnd, p)) { CloseHandle(p); p = NULL; }
         if (!p) {
-            /* Never set up anywhere? Then start it without /autostart, so it asks for the two accounts. */
-            BOOL ask = t == T_SWITCHER && !GetString(HKEY_LOCAL_MACHINE, L"Software\\AccountSwitcher", L"First", cfg, ARRAYSIZE(cfg)) &&
-                       !GetString(HKEY_CURRENT_USER, L"Software\\AccountSwitcher", L"First", cfg, ARRAYSIZE(cfg));
-            StartTool(exe, ask ? L"" : kTool[t].args);
+            StartTool(exe, kTool[t].args);
         } else CloseHandle(p);
         SetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls, 1);
     }
@@ -1004,7 +1233,7 @@ static int SessionHelper(BOOL signin)
     for (int i = 0; i < 1440; i++) {    /* up to 12 hours, then the next sign-in does it */
         pending = FALSE;
         for (int t = 0; t < T_TRAY; t++) {
-            if (!ToolPath(t, dir, exe) || !(p = Running(t, &wnd))) continue;    /* closed by hand: stays closed */
+            if (!Ours(t, exe) || !(p = Running(t, &wnd))) continue;    /* closed by hand: stays closed */
             if (Outdated(p, exe)) {
                 if (GoodMoment(p) && CloseTool(wnd, p)) StartTool(exe, kTool[t].args);
                 else pending = TRUE;
@@ -1012,13 +1241,13 @@ static int SessionHelper(BOOL signin)
             CloseHandle(p);
         }
         if (!pending) break;
-        Sleep(30000);
+        if (WaitForSingleObject(again, 30000) == WAIT_OBJECT_0) return 0;
     }
 
     for (int i = 0; i < 30; i++) {
         DWORD done = GetNumber(HKEY_CURRENT_USER, STATE_KEY, L"IconsPlaced"), now = 0;      /* bit t = tool t */
         for (int t = 0; t < T_TRAY; t++) {
-            want[t] = !(done >> t & 1) && (p = Running(t, &wnd)) != NULL;
+            want[t] = !(done >> t & 1) && Ours(t, exe) && (p = Running(t, &wnd)) != NULL;
             if (want[t]) { now |= 1u << t; CloseHandle(p); }
         }
         if (!now) break;
@@ -1028,7 +1257,7 @@ static int SessionHelper(BOOL signin)
             if (signin && !i) SetNumber(HKEY_CURRENT_USER, STATE_KEY, L"IconsPlaced", done | now);
             break;
         }
-        Sleep(2000);
+        if (WaitForSingleObject(again, 2000) == WAIT_OBJECT_0) return 0;
     }
     return 0;
 }
@@ -1060,6 +1289,47 @@ static DWORD ServiceState(void)
 }
 
 static ULONGLONG g_busyUntil;
+static WCHAR g_sids[MAX_ACCOUNTS][SID_CCH], g_names[MAX_ACCOUNTS][256];
+
+static BOOL PickedPair(HWND dlg, Pair *c)
+{
+    int a = (int)SendDlgItemMessageW(dlg, IDC_FIRST, CB_GETCURSEL, 0, 0);
+    int b = (int)SendDlgItemMessageW(dlg, IDC_SECOND, CB_GETCURSEL, 0, 0);
+    if (a < 0 || b < 0 || a == b) return FALSE;
+    StringCchCopyW(c->sid[0], SID_CCH, g_sids[a]);
+    StringCchCopyW(c->sid[1], SID_CCH, g_sids[b]);
+    return TRUE;
+}
+
+static BOOL PickedOneClick(HWND dlg)
+{
+    return IsDlgButtonChecked(dlg, IDC_TOOL + T_SWITCHER) == BST_CHECKED && IsDlgButtonChecked(dlg, IDC_ONECLICK) == BST_CHECKED;
+}
+
+/* TRUE if the accounts or one-click switching differ from what is set for this PC. */
+static BOOL PairEdited(HWND dlg)
+{
+    Pair want, have;
+    if (!ReadPair(HKEY_LOCAL_MACHINE, &have) || !PickedPair(dlg, &want)) return TRUE;
+    return !SamePair(&want, &have) || PickedOneClick(dlg) != OneClick();
+}
+
+static void FillAccounts(HWND dlg, BOOL installed)
+{
+    int n = ListAccounts(g_sids, g_names), pick[2] = { -1, -1 };
+    WCHAR me[SID_CCH] = L"";
+    Pair c;
+    BOOL known = ReadPair(HKEY_LOCAL_MACHINE, &c) || ReadPair(HKEY_CURRENT_USER, &c);
+    MySid(me);
+    for (int i = 0; i < n; i++)
+        for (int b = 0; b < 2; b++) {
+            SendDlgItemMessageW(dlg, IDC_FIRST + b, CB_ADDSTRING, 0, (LPARAM)g_names[i]);
+            if (!lstrcmpiW(g_sids[i], known ? c.sid[b] : b ? L"" : me)) pick[b] = i;
+        }
+    if (!known && n == 2 && pick[0] >= 0) pick[1] = 1 - pick[0];
+    for (int b = 0; b < 2; b++) SendDlgItemMessageW(dlg, IDC_FIRST + b, CB_SETCURSEL, pick[b], 0);
+    CheckDlgButton(dlg, IDC_ONECLICK, installed && ReadPair(HKEY_LOCAL_MACHINE, &c) ? OneClick() : TRUE);
+}
 
 static DWORD Ticks(HWND dlg)
 {
@@ -1078,7 +1348,7 @@ static DWORD Choices(void)
 /* One checkbox per tool, in rows the dialog template leaves no room for: push the rest down. */
 static void MakeToolRows(HWND dlg, BOOL installed)
 {
-    RECT row = { 10, 23, 252, 13 }, w;
+    RECT row = { 10, 58, 252, 13 }, w;
     HFONT font = (HFONT)SendMessageW(dlg, WM_GETFONT, 0, 0);
     HWND after = GetDlgItem(dlg, IDC_HEADING);
     int h;
@@ -1116,6 +1386,7 @@ static void ShowTools(HWND dlg, BOOL installed)
 static void ShowStatus(HWND dlg)
 {
     const WCHAR *label;
+    Pair pair;
     static WCHAR shown[2048];
     WCHAR text[2048] = L"", line[900], v[32], last[640], folder[PATH_CCH];
     DWORD state = ServiceState(), cb;
@@ -1123,9 +1394,10 @@ static void ShowStatus(HWND dlg)
     SYSTEMTIME utc, st;
 
     ShowTools(dlg, state != 0);
+    EnableWindow(GetDlgItem(dlg, IDC_ONECLICK), IsDlgButtonChecked(dlg, IDC_TOOL + T_SWITCHER) == BST_CHECKED);
     if (!state)
         StringCchCopyW(text, ARRAYSIZE(text),
-            L"The ticked tools start with Windows, sit next to the clock and stay up to date.\n\n"
+            L"In the two accounts, the ticked tools start with Windows, sit next to the clock and stay up to date.\n\n"
             L"Windows asks for administrator approval once. After that, updates install by themselves.");
     else {
         ToolVersion(T_SELF, v, ARRAYSIZE(v));
@@ -1139,7 +1411,9 @@ static void ShowStatus(HWND dlg)
             StringCchPrintfW(line, ARRAYSIZE(line), L"Last check: %s %s\n%s\n", d, h, last);
         } else StringCchCopyW(line, ARRAYSIZE(line), L"The first check is running.\n");
         StringCchCatW(text, ARRAYSIZE(text), line);
-        if (state != SERVICE_RUNNING)
+        if (!ReadPair(HKEY_LOCAL_MACHINE, &pair))
+            StringCchCatW(text, ARRAYSIZE(text), L"\nChoose the two accounts above, then choose Apply.");
+        else if (state != SERVICE_RUNNING)
             StringCchCatW(text, ARRAYSIZE(text), L"\nThe update service isn't running. Choose Repair to start it.");
         else if (GetString(HKEY_LOCAL_MACHINE, STATE_KEY, L"Folder", folder, ARRAYSIZE(folder))) {
             StringCchPrintfW(line, ARRAYSIZE(line), L"\nUpdates come from GitHub and %s, every hour. Updater version %s.", folder, v);
@@ -1154,7 +1428,7 @@ static void ShowStatus(HWND dlg)
         SetDlgItemTextW(dlg, IDC_STATUS, text);
         ShowWindow(GetDlgItem(dlg, IDC_REMOVE), state ? SW_SHOW : SW_HIDE);
     }
-    label = !state ? L"&Install" : state != SERVICE_RUNNING ? L"&Repair" : Ticks(dlg) != Choices() ? L"&Apply" :
+    label = !state ? L"&Install" : state != SERVICE_RUNNING ? L"&Repair" : Ticks(dlg) != Choices() || PairEdited(dlg) ? L"&Apply" :
             GetTickCount64() < g_busyUntil ? L"Working\x2026" : L"&Check now";
     GetDlgItemTextW(dlg, IDC_ACTION, v, ARRAYSIZE(v));
     if (lstrcmpW(v, label)) SetDlgItemTextW(dlg, IDC_ACTION, label);
@@ -1191,7 +1465,8 @@ static DWORD RunElevated(HWND owner, const WCHAR *args)
 
 static void Action(HWND dlg)
 {
-    WCHAR text[512] = L"Remove from this PC?\n", args[32];
+    WCHAR text[512] = L"Remove from this PC?\n", args[2 * SID_CCH + 48], sids[2 * SID_CCH + 8];
+    Pair pair;
     DWORD err = 0, want = Ticks(dlg), drop = Choices() & ~want;
     SERVICE_STATUS s;
     SC_HANDLE scm, svc;
@@ -1201,24 +1476,38 @@ static void Action(HWND dlg)
             StringCchCatW(text, ARRAYSIZE(text), L"\n");
             StringCchCatW(text, ARRAYSIZE(text), kTool[t].name);
         }
-    if (drop & 1u << T_SWITCHER)
-        StringCchCatW(text, ARRAYSIZE(text), L"\n\nOne-click switching is turned off too. If you add Account Switcher again, it asks for the two accounts again.");
+    if (drop & 1u << T_SWITCHER) StringCchCatW(text, ARRAYSIZE(text), L"\n\nOne-click switching is turned off too.");
+    if (!PickedPair(dlg, &pair)) {
+        MessageBoxW(dlg, L"Choose two different accounts.\n\nIf one is missing from the list, sign in to it once on this PC "
+                         L"and open this window again.", APP_NAME, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    StringCchPrintfW(sids, ARRAYSIZE(sids), L"%s %s %d", pair.sid[0], pair.sid[1], PickedOneClick(dlg));
     if (drop && MessageBoxW(dlg, text, APP_NAME, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
 
     if (ServiceState() == SERVICE_RUNNING) {
+        /* Tools first: the check that follows needs to know them all. */
         scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
         svc = scm ? OpenServiceW(scm, APP_ID, SERVICE_USER_DEFINED_CONTROL) : NULL;
         if (!svc) err = GetLastError();
         for (int t = 0; t < T_TRAY && !err; t++)
             if (Chosen(t) != (BOOL)(want >> t & 1) && !ControlService(svc, CONTROL_TOOL(t, want >> t & 1), &s)) err = GetLastError();
-        if (!err && !ControlService(svc, CONTROL_CHECK, &s)) err = GetLastError();
         if (svc) CloseServiceHandle(svc);
         if (scm) CloseServiceHandle(scm);
+        if (!err && PairEdited(dlg)) {
+            StringCchPrintfW(args, ARRAYSIZE(args), L"/accounts %s", sids);
+            err = RunElevated(dlg, args);
+            if (err == ERROR_CANCELLED) {
+                MessageBoxW(dlg, L"Administrator approval was declined, so the accounts weren't changed.", APP_NAME, MB_OK | MB_ICONINFORMATION);
+                err = 0;
+            }
+        }
+        if (!err) err = RequestCheck();
         if (err) ShowWinError(dlg, L"The update service didn't accept the request.", err);
         else g_busyUntil = GetTickCount64() + 4000;
         return;
     }
-    StringCchPrintfW(args, ARRAYSIZE(args), L"/install %lu", want);
+    StringCchPrintfW(args, ARRAYSIZE(args), L"/install %lu %s", want, sids);
     err = RunElevated(dlg, args);
     if (err == ERROR_CANCELLED)
         MessageBoxW(dlg, L"Administrator approval was declined, so nothing was changed.", APP_NAME, MB_OK | MB_ICONINFORMATION);
@@ -1231,6 +1520,7 @@ static INT_PTR CALLBACK StatusProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_INITDIALOG:
         SendMessageW(dlg, WM_SETICON, ICON_SMALL, (LPARAM)LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP)));
+        FillAccounts(dlg, ServiceState() != 0);
         MakeToolRows(dlg, ServiceState() != 0);
         ShowStatus(dlg);
         SetTimer(dlg, 1, 1000, NULL);
@@ -1240,6 +1530,7 @@ static INT_PTR CALLBACK StatusProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         ShowStatus(dlg);
         return TRUE;
     case WM_COMMAND:
+        if (LOWORD(wp) == IDC_ONECLICK || HIWORD(wp) == CBN_SELCHANGE) ShowStatus(dlg);
         if (LOWORD(wp) >= IDC_TOOL && LOWORD(wp) < IDC_TOOL + T_TRAY) ShowStatus(dlg);
         switch (LOWORD(wp)) {
         case IDCANCEL: EndDialog(dlg, 0); break;
@@ -1262,6 +1553,8 @@ static INT_PTR CALLBACK StatusProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     WCHAR **argv, arg[16] = L"";
+    Pair pair = { 0 };
+    BOOL paired = FALSE, oneClick = FALSE;
     DWORD tools = 0;
     int argc = 0;
     (void)prev; (void)cmdline; (void)show;
@@ -1272,6 +1565,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (argc >= 2) StringCchCopyW(arg, ARRAYSIZE(arg), argv[1]);
     for (int t = 0; t < T_TRAY; t++) if (kTool[t].offer) tools |= 1u << t;
     if (argc >= 3) tools = wcstoul(argv[2], NULL, 10);
+    if (argc >= 5) {                    /* ... <first> <second> <one-click>, always last */
+        paired = SUCCEEDED(StringCchCopyW(pair.sid[0], SID_CCH, argv[argc - 3])) &&
+                 SUCCEEDED(StringCchCopyW(pair.sid[1], SID_CCH, argv[argc - 2])) && ValidPair(&pair);
+        oneClick = argv[argc - 1][0] == L'1';
+        if (!paired) return ERROR_INVALID_PARAMETER;
+    }
     LocalFree(argv);
 
     if (!lstrcmpiW(arg, L"/service")) {
@@ -1279,7 +1578,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         return StartServiceCtrlDispatcherW(table) ? 0 : (int)GetLastError();
     }
     if (!lstrcmpiW(arg, L"/selftest")) return LoadSystem() ? SELFTEST_OK : 1;
-    if (!lstrcmpiW(arg, L"/install")) return (int)Install(tools);
+    if (!lstrcmpiW(arg, L"/install")) return (int)Install(tools, paired ? &pair : NULL, oneClick);
+    if (!lstrcmpiW(arg, L"/accounts")) return paired ? (int)SetPair(&pair, oneClick) : ERROR_INVALID_PARAMETER;
     if (!lstrcmpiW(arg, L"/uninstall")) return (int)Uninstall();
     if (!lstrcmpiW(arg, L"/signin")) return SessionHelper(TRUE);
     if (!lstrcmpiW(arg, L"/session")) return SessionHelper(FALSE);
