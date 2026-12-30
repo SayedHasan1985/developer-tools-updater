@@ -54,3 +54,7 @@ To add a tool, see the comment above `kTool` in `src/main.c`.
 **MinGW-w64 (Linux or WSL):** `sudo apt install gcc-mingw-w64-x86-64`, then `./build.sh`.
 
 `tests/run.sh` runs a test build under Wine with a throwaway key and a local server. It covers installing, updating, refusing bad releases, choosing tools and icon placement values, but not how Windows itself behaves.
+
+## License
+
+[MIT](LICENSE)
