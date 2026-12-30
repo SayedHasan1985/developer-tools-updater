@@ -3,6 +3,9 @@
 
   python3 tools/publish.py KEY.pem [PowerProfileTray.exe ...]
 
+  python3 tools/publish.py KEY.pem --withdraw power-profile-tray
+
+Withdrawing takes a tool off the list: PCs that have it keep it, others don't get it for now.
 Commit and push release/ afterwards. PCs pick it up within an hour. Needs: pip install cryptography.
 
 manifest.txt:
@@ -44,6 +47,11 @@ def main(key_path, exes, out):
             f = line.split()
             if f[0] == "serial": serial = int(f[1])
             if f[0] == "tool": old[f[1]] = f[2:]
+    if exes[:1] == ["--withdraw"]:
+        for i in exes[1:]:
+            del old[i]
+            os.remove(os.path.join(out, next(f for f, t in TOOLS.items() if t == i)))
+        exes = []
     for exe in exes:
         name = os.path.basename(exe)
         if name not in TOOLS: sys.exit(f"unknown tool: {name}")
