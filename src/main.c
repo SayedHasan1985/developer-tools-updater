@@ -72,7 +72,7 @@
  * with a new version of the updater: add it to the enum before T_TRAY and to this table, and to TOOLS
  * in tools/publish.py. It appears in the window, unticked until chosen. A tool needs a hidden window of
  * class cls that quits on WM_CLOSE, and one instance per account. Icons sit in this order. */
-enum { T_SWITCHER, T_POWER, T_PIPE, T_TRAY, T_SELF = T_TRAY, T_COUNT };
+enum { T_SWITCHER, T_POWER, T_PIPE, T_MESSAGES, T_TRAY, T_SELF = T_TRAY, T_COUNT };
 static const struct {
     const char *id;
     const WCHAR *name;                          /* also the folder in Program Files */
@@ -80,11 +80,13 @@ static const struct {
     const WCHAR *cls;                           /* window class, Run value */
     const WCHAR *args;                          /* autostart arguments */
     const WCHAR *undo;                          /* run as SYSTEM before removal, or NULL */
+    BOOL offer;                                 /* ticked in a first install */
 } kTool[T_COUNT] = {
-    { "account-switcher",   L"Account Switcher",   L"AccountSwitcher.exe",  L"AccountSwitcher",  L" /autostart", L"/uninstall" },
-    { "power-profile-tray", L"Power Profile Tray", L"PowerProfileTray.exe", L"PowerProfileTray", L"", NULL },
-    { "notification-pipe",  L"Notification Pipe",  L"NotificationPipe.exe", L"NotificationPipe", L"", NULL },
-    { "updater",            APP_NAME,              L"DevToolsUpdater.exe",  NULL,                L"", NULL },
+    { "account-switcher",   L"Account Switcher",   L"AccountSwitcher.exe",  L"AccountSwitcher",  L" /autostart", L"/uninstall", TRUE },
+    { "power-profile-tray", L"Power Profile Tray", L"PowerProfileTray.exe", L"PowerProfileTray", L"", NULL, TRUE },
+    { "notification-pipe",  L"Notification Pipe",  L"NotificationPipe.exe", L"NotificationPipe", L"", NULL, TRUE },
+    { "windows-messages-pipe", L"Windows Messages Pipe", L"WindowsMessagesPipe.exe", L"WindowsMessagesPipe", L"", NULL, FALSE },
+    { "updater",            APP_NAME,              L"DevToolsUpdater.exe",  NULL,                L"", NULL, FALSE },
 };
 
 typedef struct {
@@ -1093,7 +1095,7 @@ static void MakeToolRows(HWND dlg, BOOL installed)
                                  (HMENU)(INT_PTR)(IDC_TOOL + t), g_inst, NULL);
         SendMessageW(c, WM_SETFONT, (WPARAM)font, 0);
         SetWindowPos(c, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        CheckDlgButton(dlg, IDC_TOOL + t, !installed || Chosen(t) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_TOOL + t, (installed ? Chosen(t) : kTool[t].offer) ? BST_CHECKED : BST_UNCHECKED);
         after = c;
     }
     GetWindowRect(dlg, &w);
@@ -1260,7 +1262,7 @@ static INT_PTR CALLBACK StatusProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     WCHAR **argv, arg[16] = L"";
-    DWORD tools = (1u << T_TRAY) - 1;
+    DWORD tools = 0;
     int argc = 0;
     (void)prev; (void)cmdline; (void)show;
 
@@ -1268,6 +1270,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     g_inst = inst;
     if (!(argv = CommandLineToArgvW(GetCommandLineW(), &argc))) return ERROR_NOT_ENOUGH_MEMORY;
     if (argc >= 2) StringCchCopyW(arg, ARRAYSIZE(arg), argv[1]);
+    for (int t = 0; t < T_TRAY; t++) if (kTool[t].offer) tools |= 1u << t;
     if (argc >= 3) tools = wcstoul(argv[2], NULL, 10);
     LocalFree(argv);
 

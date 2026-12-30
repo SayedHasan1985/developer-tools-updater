@@ -21,7 +21,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 TOOLS = {"AccountSwitcher.exe": "account-switcher", "PowerProfileTray.exe": "power-profile-tray",
-         "NotificationPipe.exe": "notification-pipe", "DevToolsUpdater.exe": "updater"}
+         "NotificationPipe.exe": "notification-pipe", 
+         "WindowsMessagesPipe.exe": "windows-messages-pipe", "DevToolsUpdater.exe": "updater"}
 
 def version(data):
     key = "FileVersion\0".encode("utf-16-le")
