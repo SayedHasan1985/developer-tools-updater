@@ -1118,12 +1118,18 @@ static BOOL EndsWith(const WCHAR *s, const WCHAR *tail)
 }
 
 /* Handles only the wanted tools. Returns TRUE once their icons are there, visible and in order. */
+static int IndexIn(const ULONGLONG *list, int n, ULONGLONG id)
+{
+    for (int i = 0; id && i < n; i++) if (list[i] == id) return i;
+    return -1;
+}
+
 static BOOL PlaceIcons(const BOOL want[T_TRAY])
 {
     WCHAR exe[T_TRAY][PATH_CCH], dir[PATH_CCH], name[64], raw[PATH_CCH], path[PATH_CCH], sub[128];
     ULONGLONG mine[T_TRAY] = { 0 }, onedrive = 0, was[MAX_ICONS], now[MAX_ICONS + T_TRAY];
     DWORD cb = sizeof was, cch;
-    int n = 0, count = 0, at = -1, wanted = 0;
+    int n = 0, count = 0, wanted = 0;
     HKEY key;
 
     for (int t = 0; t < T_TRAY; t++) if (!ToolPath(t, dir, exe[t])) return FALSE;
@@ -1134,7 +1140,11 @@ static BOOL PlaceIcons(const BOOL want[T_TRAY])
         ExpandIconPath(raw, path);
         if (EndsWith(path, L"\\OneDrive.exe") && GetNumber(key, name, L"IsPromoted")) onedrive = id;
         for (int t = 0; t < T_TRAY; t++)
-            if (want[t] && !lstrcmpiW(path, exe[t])) {
+            if (!lstrcmpiW(path, exe[t])) {
+                if (!want[t]) {         /* placed before: only a landmark, and only if still showing */
+                    if (GetNumber(key, name, L"IsPromoted") == 1) mine[t] = id;
+                    continue;
+                }
                 StringCchPrintfW(sub, ARRAYSIZE(sub), ICONS_KEY L"\\%s", name);
                 if (GetNumber(key, name, L"IsPromoted") != 1) SetNumber(HKEY_CURRENT_USER, sub, L"IsPromoted", 1);
                 mine[t] = id;
@@ -1142,20 +1152,24 @@ static BOOL PlaceIcons(const BOOL want[T_TRAY])
     }
     for (int t = 0; t < T_TRAY; t++) if (want[t]) { wanted++; if (!mine[t]) goto missing; }
 
-    /* Same place in both accounts: the tools in table order, then OneDrive if it's
-     * showing, else directly at the right-hand end. */
+    /* Same place in both accounts: the tools side by side in table order, then OneDrive if it's
+     * showing, else at the right-hand end. Icons placed earlier don't move. */
     if (RegGetValueW(key, NULL, L"UIOrderList", RRF_RT_REG_BINARY, NULL, was, &cb) || cb % 8) goto missing;
     count = cb / 8;
-    for (int i = 0; i <= count; i++) {
-        if (at < 0 && (i == count || (onedrive && was[i] == onedrive))) {
-            at = n;
-            for (int t = 0; t < T_TRAY; t++) if (mine[t]) now[n++] = mine[t];
-        }
-        if (i < count) {
-            BOOL ours = FALSE;
-            for (int t = 0; t < T_TRAY; t++) ours |= mine[t] && was[i] == mine[t];
-            if (!ours) now[n++] = was[i];
-        }
+    for (int i = 0; i < count; i++) {
+        BOOL moving = FALSE;
+        for (int t = 0; t < T_TRAY; t++) moving |= want[t] && was[i] == mine[t];
+        if (!moving) now[n++] = was[i];
+    }
+    for (int t = 0; t < T_TRAY; t++) {
+        int at = -1;
+        if (!want[t]) continue;
+        for (int u = t - 1; u >= 0 && at < 0; u--) if ((at = IndexIn(now, n, mine[u])) >= 0) at++;
+        for (int u = t + 1; u < T_TRAY && at < 0; u++) if (!want[u]) at = IndexIn(now, n, mine[u]);
+        if (at < 0 && (at = IndexIn(now, n, onedrive)) < 0) at = n;
+        MoveMemory(now + at + 1, now + at, (n - at) * sizeof *now);
+        now[at] = mine[t];
+        n++;
     }
     if (n == count && !memcmp(was, now, cb)) { RegCloseKey(key); return wanted > 0; }
     RegSetValueExW(key, L"UIOrderList", 0, REG_BINARY, (const BYTE *)now, n * 8);

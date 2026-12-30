@@ -62,9 +62,13 @@ ok "start with Windows, same form as the tool's own" "d run PowerProfileTray | g
 ok "start with Windows for the switcher, PC-wide only" "! d run AccountSwitcher | grep -q . && d reg 'Software\Microsoft\Windows\CurrentVersion\Run' AccountSwitcher | grep -q on"
 ok "icons visible, switcher then power then OneDrive" "[ \"$(d icons)\" = '11 22 50 60 70 33 | 1 1' ]"
 
+d icons-late; timeout 60 wine "$U" /session
+ok "a tool added later goes between its neighbours" "[ \"$(d icons)\" = '11 50 60 80 33 | 1 1' ]"
+d icons-seed; d unplace
+
 # User choices made later stay.
-d run-delete PowerProfileTray; d hide
-timeout 60 wine "$U" /signin; ok "still in order at a later sign-in" "[ \"$(d icons)\" = '11 22 50 60 70 33 | 1 1' ]"
+d run-delete PowerProfileTray; d hide; timeout 60 wine "$U" /session
+timeout 60 wine "$U" /signin; ok "in order at a later sign-in" "[ \"$(d icons)\" = '11 22 50 60 70 33 | 1 1' ]"
 d hide; timeout 60 wine "$U" /signin
 ok "an icon hidden by hand later stays hidden" "d icons | grep -q '| 1 0'"
 ok "start with Windows turned off by hand stays off" "[ -z \"$(d run PowerProfileTray)\" ]"

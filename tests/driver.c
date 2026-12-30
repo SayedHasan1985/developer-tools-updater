@@ -61,6 +61,17 @@ int wmain(int c, WCHAR **v)
         Icon(L"70", L"C:\\x\\OneDrive.exe", 1);
         RegSetKeyValueW(HKEY_CURRENT_USER, ICONS, L"UIOrderList", REG_BINARY, o, sizeof o);
     }
+    else if (!lstrcmpW(a, L"icons-late")) {
+        /* The power tool arrives after the others were placed. */
+        ULONGLONG o[] = { 60, 11, 50, 80, 33 };
+        DWORD done = 1 | 4;
+        Icon(L"80", PF L"\\Notification Pipe\\NotificationPipe.exe", 1);
+        Icon(L"50", PF L"\\Account Switcher\\AccountSwitcher.exe", 1);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, ICONS L"\\70", L"IsPromoted");
+        RegSetKeyValueW(HKEY_CURRENT_USER, STATE, L"IconsPlaced", REG_DWORD, &done, 4);
+        RegSetKeyValueW(HKEY_CURRENT_USER, ICONS, L"UIOrderList", REG_BINARY, o, sizeof o);
+    }
+    else if (!lstrcmpW(a, L"unplace")) { RegDeleteKeyValueW(HKEY_CURRENT_USER, STATE, L"IconsPlaced"); RegDeleteTreeW(HKEY_CURRENT_USER, ICONS L"\\80"); }
     else if (!lstrcmpW(a, L"hide")) RegDeleteKeyValueW(HKEY_CURRENT_USER, ICONS L"\\60", L"IsPromoted");
     else if (!lstrcmpW(a, L"icons")) {
         ULONGLONG o[32]; DWORD cb = sizeof o, x, d;
