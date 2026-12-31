@@ -67,7 +67,10 @@ ok "a tool added later goes between its neighbours" "[ \"$(d icons)\" = '11 50 6
 d icons-seed; d unplace
 
 # User choices made later stay.
-d run-delete PowerProfileTray; d hide; timeout 60 wine "$U" /session
+d run-delete PowerProfileTray; d close PowerProfileTray; sleep 1; timeout 60 wine "$U" /signin; sleep 1
+ok "a lost start entry is written again, and the tool started" "d run PowerProfileTray | grep -q 'Program Files' && [ -n \"$(d pid PowerProfileTray)\" ]"
+timeout 60 wine "$U" /signin        # confirms the entry
+d unplace; d icons-seed; timeout 60 wine "$U" /session; d run-delete PowerProfileTray; d hide; timeout 60 wine "$U" /session
 timeout 60 wine "$U" /signin; ok "in order at a later sign-in" "[ \"$(d icons)\" = '11 22 50 60 70 33 | 1 1' ]"
 d hide; timeout 60 wine "$U" /signin
 ok "an icon hidden by hand later stays hidden" "d icons | grep -q '| 1 0'"

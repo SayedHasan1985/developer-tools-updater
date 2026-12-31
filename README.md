@@ -24,7 +24,7 @@ The .exe isn't code-signed, so SmartScreen may warn the first time.
 
 - A Windows service checks every hour. Between checks it only waits.
 - When a tool changes, its running copy is restarted once someone is using that account, and not while one of its windows or menus is open.
-- A tool you closed stays closed until the next sign-in. A tool whose start with Windows you turned off stays off.
+- A tool you closed stays closed until the next sign-in. A tool whose start with Windows you turned off stays off. The exception is before the first sign-in after a tool was installed: until then, the updater puts a missing start entry back.
 - Icons are placed once per account, in this order: Account Switcher, Power Profile Tray, Notification Pipe, Windows Messages Pipe, then OneDrive if it is showing. Changes you make by hand afterwards stay.
 
 **Icon placement is not an official Windows feature.** Microsoft [leaves it to the user](https://learn.microsoft.com/windows/win32/shell/notification-area). The updater edits the values Explorer itself stores in `HKEY_CURRENT_USER\Control Panel\NotifyIconSettings`. A Windows update could change that, and then you would drag the icons yourself. A new order may appear only after the next sign-in.

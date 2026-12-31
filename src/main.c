@@ -1073,12 +1073,20 @@ static void StartTool(const WCHAR *exe, const WCHAR *args)
     }
 }
 
-/* First time in this account: start with Windows from the installed path, using the same per-account
- * entry as the tool's own menu, so it can still be turned off there. */
+/* Start with Windows from the installed path, using the same per-account entry as the tool's own menu,
+ * so it can still be turned off there. Account Switcher has its own PC-wide entry instead. */
+static BOOL AutostartIsSet(int t, const WCHAR *exe)
+{
+    WCHAR cmd[PATH_CCH + 32], have[PATH_CCH + 32];
+    if (t == T_SWITCHER) return TRUE;
+    StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"\"%s\"%s", exe, kTool[t].args);
+    return GetString(HKEY_CURRENT_USER, RUN_KEY, kTool[t].cls, have, ARRAYSIZE(have)) && !lstrcmpiW(cmd, have);
+}
+
 static void SetAutostart(int t, const WCHAR *exe)
 {
     WCHAR cmd[PATH_CCH + 32];
-    if (t == T_SWITCHER) {              /* has its own PC-wide entry, which its settings turn on and off */
+    if (t == T_SWITCHER) {
         RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, kTool[t].cls);
         return;
     }
@@ -1208,11 +1216,15 @@ static BOOL Ours(int t, WCHAR *exe)
            GetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls);
 }
 
+/* What an account's value for a tool in STATE_KEY means. */
+enum { NOT_SET_UP, SET_UP, CONFIRMED };
+
 static int SessionHelper(BOOL signin)
 {
     WCHAR dir[PATH_CCH], exe[PATH_CCH], me[SID_CCH];
     BOOL want[T_TRAY] = { 0 }, pending, paired, out;
     Pair pair;
+    DWORD state;
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\" APP_ID L".Session"), p;
     HWND wnd;
 
@@ -1234,14 +1246,25 @@ static int SessionHelper(BOOL signin)
             continue;
         }
         if (!paired || !ToolPath(t, dir, exe) || GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) continue;
-        if (GetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls)) continue;
+        /* The autostart entry counts only once it is still there at a later sign-in. If it got lost, it
+         * is written again and the tool is started here. Once confirmed, a missing entry means that
+         * someone turned it off. */
+        state = GetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls);
+        if (state == CONFIRMED) continue;
+        if (state == SET_UP) {
+            if (AutostartIsSet(t, exe)) {
+                if (signin) SetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls, CONFIRMED);
+                continue;
+            }
+            if (!signin) { SetAutostart(t, exe); continue; }    /* the tool may have been closed by hand */
+        }
         SetAutostart(t, exe);
         p = Running(t, &wnd);
         if (p && Outdated(p, exe) && CloseTool(wnd, p)) { CloseHandle(p); p = NULL; }
         if (!p) {
             StartTool(exe, kTool[t].args);
         } else CloseHandle(p);
-        SetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls, 1);
+        SetNumber(HKEY_CURRENT_USER, STATE_KEY, kTool[t].cls, SET_UP);
     }
 
     for (int i = 0; i < 1440; i++) {    /* up to 12 hours, then the next sign-in does it */
